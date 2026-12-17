@@ -1,8 +1,13 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
 from sqlalchemy.orm import Session, joinedload
 from app.core.database import get_db
-from app.core.dependencies import require_roles, get_current_user, resolve_explicit_tenant_id
+from app.core.dependencies import (
+    ensure_tenant_media_writable,
+    get_current_user,
+    require_roles,
+    resolve_explicit_tenant_id,
+)
 from app.models.user import User, UserRole
 from app.models.restaurant import Restaurant
 from app.models.menu import MenuCategory, MenuItem, MenuCustomizationGroup, MenuCustomizationOption
@@ -10,6 +15,7 @@ from app.schemas.menu import (
     MenuCategoryCreate, MenuCategoryUpdate, MenuCategoryResponse,
     MenuItemCreate, MenuItemUpdate, MenuItemResponse
 )
+from app.services.storage_service import storage_service
 
 router = APIRouter(prefix="/menu", tags=["Menu Management"])
 
@@ -290,6 +296,82 @@ def toggle_item_availability(
     db.commit()
     return {"id": item.id, "name": item.name, "is_available": item.is_available}
 
+@router.post("/items/{item_id}/image")
+async def upload_menu_item_image(
+    item_id: int,
+    file: UploadFile = File(...),
+    restaurant_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(MENU_MANAGERS)),
+):
+    """Upload or replace a menu item's image strictly within the owning restaurant's storage prefix."""
+    item = db.query(MenuItem).filter(MenuItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+
+    if current_user.role != UserRole.PLATFORM_SUPER_ADMIN:
+        if item.restaurant_id != current_user.restaurant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Cannot upload image for another restaurant's menu item",
+            )
+    elif restaurant_id is not None and restaurant_id != item.restaurant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Menu item belongs to a different restaurant",
+        )
+
+    ensure_tenant_media_writable(db, item.restaurant_id, current_user)
+
+    folder = storage_service.build_tenant_folder(item.restaurant_id, "menu")
+    result = await storage_service.save_image(file, folder=folder, prefix=f"item_{item.id}")
+
+    previous_url = item.image_url
+    item.image_url = result["photo_url"]
+    db.commit()
+    db.refresh(item)
+
+    if previous_url and previous_url != result["photo_url"]:
+        storage_service.delete_tenant_media_by_url(previous_url, item.restaurant_id)
+
+    return {
+        "item_id": item.id,
+        "restaurant_id": item.restaurant_id,
+        "image_url": item.image_url,
+        "photo_url": item.image_url,
+        "key": result["key"],
+        "storage_backend": result["storage_backend"],
+        "mime_type": result["mime_type"],
+        "file_size_bytes": result["file_size_bytes"],
+    }
+
+
+@router.delete("/items/{item_id}/image")
+def delete_menu_item_image(
+    item_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(MENU_MANAGERS)),
+):
+    """Remove a menu item's image and delete its tenant-owned uploaded asset."""
+    item = db.query(MenuItem).filter(MenuItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Item not found")
+
+    if current_user.role != UserRole.PLATFORM_SUPER_ADMIN and item.restaurant_id != current_user.restaurant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Cannot delete image from another restaurant's menu item",
+        )
+
+    ensure_tenant_media_writable(db, item.restaurant_id, current_user)
+
+    previous_url = item.image_url
+    item.image_url = None
+    db.commit()
+    storage_service.delete_tenant_media_by_url(previous_url, item.restaurant_id)
+    return {"message": "Menu item image deleted", "item_id": item.id, "restaurant_id": item.restaurant_id}
+
+
 @router.delete("/items/{item_id}")
 def delete_menu_item(
     item_id: int,
@@ -306,6 +388,9 @@ def delete_menu_item(
             detail="Access denied: Cannot delete item from another restaurant"
         )
 
+    previous_url = item.image_url
+    item_restaurant_id = item.restaurant_id
     db.delete(item)
     db.commit()
+    storage_service.delete_tenant_media_by_url(previous_url, item_restaurant_id)
     return {"message": "Menu item deleted successfully"}

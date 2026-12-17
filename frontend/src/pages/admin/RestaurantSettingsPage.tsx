@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { 
   Settings, Save, CheckCircle2, Shield, Wifi, Percent, Clock, 
-  Palette, CreditCard, Sparkles, Building2, Store, Lock, Layers
+  Palette, CreditCard, Sparkles, Building2, Store, Lock, Layers, Upload, Trash2
 } from 'lucide-react';
 import { restaurantApi } from '../../services/api';
 import { Restaurant } from '../../types';
+import { resolveMediaUrl } from '../../config/runtime';
 
 export const RestaurantSettingsPage: React.FC = () => {
   const [profile, setProfile] = useState<Restaurant | null>(null);
@@ -26,6 +27,10 @@ export const RestaurantSettingsPage: React.FC = () => {
   const [currency, setCurrency] = useState('INR');
   const [currencySymbol, setCurrencySymbol] = useState('₹');
   const [logoUrl, setLogoUrl] = useState('');
+  const [coverImageUrl, setCoverImageUrl] = useState('');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
   const [primaryColor, setPrimaryColor] = useState('#f97316');
   const [facilities, setFacilities] = useState('High-Speed Wi-Fi, Valet Parking, Wheelchair Accessible, Air Conditioned, Live Music, Outdoor Seating');
   const [serviceTypes, setServiceTypes] = useState('DINE_IN,TAKEAWAY,ROOM_SERVICE,DELIVERY');
@@ -53,6 +58,7 @@ export const RestaurantSettingsPage: React.FC = () => {
         setCurrency(data.currency || 'INR');
         setCurrencySymbol(data.currency_symbol || '₹');
         setLogoUrl(data.logo_url || '');
+        setCoverImageUrl(data.cover_image_url || '');
         setPrimaryColor(data.primary_color || '#f97316');
         setFacilities(data.facilities || 'High-Speed Wi-Fi, Valet Parking, Air Conditioned');
         setServiceTypes(data.service_types || 'DINE_IN,TAKEAWAY,ROOM_SERVICE,DELIVERY');
@@ -90,6 +96,7 @@ export const RestaurantSettingsPage: React.FC = () => {
         currency,
         currency_symbol: currencySymbol,
         logo_url: logoUrl,
+        cover_image_url: coverImageUrl,
         primary_color: primaryColor,
         facilities,
         service_types: serviceTypes,
@@ -107,6 +114,59 @@ export const RestaurantSettingsPage: React.FC = () => {
       alert('Failed to update restaurant settings');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleMediaUpload = async (
+    kind: 'logo' | 'cover',
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setMediaError('Image size exceeds maximum 5MB limit.');
+      inputEl.value = '';
+      return;
+    }
+    setMediaError(null);
+    if (kind === 'logo') setUploadingLogo(true);
+    else setUploadingCover(true);
+
+    try {
+      const res =
+        kind === 'logo'
+          ? await restaurantApi.uploadLogo(file)
+          : await restaurantApi.uploadCover(file);
+      const updatedUrl = res?.photo_url || res?.logo_url || res?.cover_image_url || '';
+      if (kind === 'logo') {
+        setLogoUrl(updatedUrl);
+      } else {
+        setCoverImageUrl(updatedUrl);
+      }
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3000);
+    } catch (err: any) {
+      setMediaError(err?.response?.data?.detail || 'Failed to upload image. Ensure PNG, JPEG, or WebP under 5MB.');
+    } finally {
+      inputEl.value = '';
+      if (kind === 'logo') setUploadingLogo(false);
+      else setUploadingCover(false);
+    }
+  };
+
+  const handleMediaDelete = async (kind: 'logo' | 'cover') => {
+    setMediaError(null);
+    try {
+      if (kind === 'logo') {
+        await restaurantApi.deleteLogo();
+        setLogoUrl('');
+      } else {
+        await restaurantApi.deleteCover();
+        setCoverImageUrl('');
+      }
+    } catch (err: any) {
+      setMediaError(err?.response?.data?.detail || `Failed to remove restaurant ${kind}.`);
     }
   };
 
@@ -296,16 +356,93 @@ export const RestaurantSettingsPage: React.FC = () => {
 
               <div>
                 <label className="block text-zinc-300 font-semibold mb-1 uppercase tracking-wider text-[10px]">
-                  Restaurant Logo Image URL
+                  Restaurant Logo Image
                 </label>
-                <input
-                  type="text"
-                  placeholder="https://images.example.com/logo.png"
-                  value={logoUrl}
-                  onChange={(e) => setLogoUrl(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-white focus:outline-none focus:border-orange-500"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="https://images.example.com/logo.png"
+                    value={logoUrl}
+                    onChange={(e) => setLogoUrl(e.target.value)}
+                    className="flex-1 px-3 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-white focus:outline-none focus:border-orange-500"
+                  />
+                  <label className="px-3 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 cursor-pointer flex items-center gap-1.5 font-semibold whitespace-nowrap">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingLogo ? 'Uploading...' : 'Upload'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => handleMediaUpload('logo', e)}
+                      disabled={uploadingLogo}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                {logoUrl && (
+                  <div className="mt-2 flex items-center gap-3">
+                    <img
+                      src={resolveMediaUrl(logoUrl)}
+                      alt="Restaurant logo preview"
+                      className="w-12 h-12 rounded-xl object-cover border border-zinc-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleMediaDelete('logo')}
+                      className="text-[11px] text-red-400 hover:text-red-300 inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" /> Remove
+                    </button>
+                  </div>
+                )}
               </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-zinc-300 font-semibold mb-1 uppercase tracking-wider text-[10px]">
+                  Restaurant Cover Image
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="https://images.example.com/cover.jpg"
+                    value={coverImageUrl}
+                    onChange={(e) => setCoverImageUrl(e.target.value)}
+                    className="flex-1 px-3 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700 text-white focus:outline-none focus:border-orange-500"
+                  />
+                  <label className="px-3 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200 cursor-pointer flex items-center gap-1.5 font-semibold whitespace-nowrap">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{uploadingCover ? 'Uploading...' : 'Upload'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => handleMediaUpload('cover', e)}
+                      disabled={uploadingCover}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                {coverImageUrl && (
+                  <div className="mt-2 flex items-center gap-3">
+                    <img
+                      src={resolveMediaUrl(coverImageUrl)}
+                      alt="Restaurant cover preview"
+                      className="w-24 h-12 rounded-xl object-cover border border-zinc-700"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleMediaDelete('cover')}
+                      className="text-[11px] text-red-400 hover:text-red-300 inline-flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" /> Remove
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {mediaError && (
+                <div className="sm:col-span-2 p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs">
+                  {mediaError}
+                </div>
+              )}
             </div>
           </div>
         )}

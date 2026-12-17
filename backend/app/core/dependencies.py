@@ -349,6 +349,30 @@ def get_tenant_id(
     """
     return resolve_explicit_tenant_id(current_user, requested_tenant_id)
 
+def ensure_tenant_media_writable(
+    db: Session,
+    restaurant_id: int,
+    current_user: User,
+) -> Restaurant:
+    """
+    Verify target restaurant exists and permit media mutations.
+    Non-superadmins cannot upload, replace, or delete branding/menu media when the tenant is inactive,
+    suspended, or cancelled; PLATFORM_SUPER_ADMIN retains administrative override.
+    """
+    restaurant = db.query(Restaurant).filter(Restaurant.id == restaurant_id).first()
+    if not restaurant:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Restaurant profile not found")
+
+    if current_user.role != UserRole.PLATFORM_SUPER_ADMIN:
+        sub_status = (restaurant.subscription_status or "").strip().upper()
+        if not restaurant.is_active or sub_status in ("SUSPENDED", "CANCELLED"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Media operations are disabled while the restaurant account is inactive or suspended.",
+            )
+    return restaurant
+
+
 def get_active_tenant(
     tenant_id: int = Depends(get_tenant_id),
     current_user: User = Depends(get_current_user),

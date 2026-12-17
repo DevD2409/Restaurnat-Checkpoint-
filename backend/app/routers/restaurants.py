@@ -1,8 +1,9 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.dependencies import (
+    ensure_tenant_media_writable,
     get_current_user,
     get_optional_current_user,
     get_tenant_id,
@@ -14,6 +15,7 @@ from app.core.encryption import encrypt_secret
 from app.models.user import User, UserRole
 from app.models.restaurant import Restaurant
 from app.schemas.restaurant import RestaurantResponse, RestaurantUpdate, RestaurantPublicProfile
+from app.services.storage_service import storage_service
 
 router = APIRouter(prefix="/restaurants", tags=["Restaurant Profile & Settings"])
 
@@ -156,6 +158,136 @@ def update_restaurant_profile(
     db.commit()
     db.refresh(restaurant)
     return restaurant
+
+
+BRANDING_MEDIA_MANAGERS = [
+    UserRole.PLATFORM_SUPER_ADMIN,
+    UserRole.RESTAURANT_OWNER,
+    UserRole.ADMIN,
+    UserRole.RESTAURANT_MANAGER,
+    UserRole.MANAGER,
+]
+
+
+async def _upload_restaurant_media(
+    *,
+    category: str,
+    prefix: str,
+    attr_name: str,
+    file: UploadFile,
+    restaurant_id: Optional[int],
+    db: Session,
+    current_user: User,
+) -> dict:
+    target_id = resolve_explicit_tenant_id(current_user, restaurant_id)
+    restaurant = ensure_tenant_media_writable(db, target_id, current_user)
+
+    folder = storage_service.build_tenant_folder(target_id, category)
+    result = await storage_service.save_image(file, folder=folder, prefix=prefix)
+
+    previous_url = getattr(restaurant, attr_name, None)
+    setattr(restaurant, attr_name, result["photo_url"])
+    db.commit()
+    db.refresh(restaurant)
+
+    if previous_url and previous_url != result["photo_url"]:
+        storage_service.delete_tenant_media_by_url(previous_url, target_id)
+
+    return {
+        attr_name: result["photo_url"],
+        "photo_url": result["photo_url"],
+        "restaurant_id": target_id,
+        "key": result["key"],
+        "storage_backend": result["storage_backend"],
+        "mime_type": result["mime_type"],
+        "file_size_bytes": result["file_size_bytes"],
+    }
+
+
+def _delete_restaurant_media(
+    *,
+    attr_name: str,
+    restaurant_id: Optional[int],
+    db: Session,
+    current_user: User,
+) -> dict:
+    target_id = resolve_explicit_tenant_id(current_user, restaurant_id)
+    restaurant = ensure_tenant_media_writable(db, target_id, current_user)
+
+    previous_url = getattr(restaurant, attr_name, None)
+    setattr(restaurant, attr_name, None)
+    db.commit()
+    storage_service.delete_tenant_media_by_url(previous_url, target_id)
+    return {"message": f"Restaurant {attr_name} removed", "restaurant_id": target_id}
+
+
+@router.post("/media/logo")
+async def upload_restaurant_logo(
+    file: UploadFile = File(...),
+    restaurant_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(BRANDING_MEDIA_MANAGERS)),
+):
+    """Upload or replace the authenticated restaurant's logo under uploads/tenants/{restaurant_id}/logos/."""
+    return await _upload_restaurant_media(
+        category="logos",
+        prefix="logo",
+        attr_name="logo_url",
+        file=file,
+        restaurant_id=restaurant_id,
+        db=db,
+        current_user=current_user,
+    )
+
+
+@router.post("/media/cover")
+async def upload_restaurant_cover(
+    file: UploadFile = File(...),
+    restaurant_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(BRANDING_MEDIA_MANAGERS)),
+):
+    """Upload or replace the authenticated restaurant's cover image under uploads/tenants/{restaurant_id}/covers/."""
+    return await _upload_restaurant_media(
+        category="covers",
+        prefix="cover",
+        attr_name="cover_image_url",
+        file=file,
+        restaurant_id=restaurant_id,
+        db=db,
+        current_user=current_user,
+    )
+
+
+@router.delete("/media/logo")
+def delete_restaurant_logo(
+    restaurant_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(BRANDING_MEDIA_MANAGERS)),
+):
+    """Remove the restaurant's logo and delete any tenant-owned uploaded asset."""
+    return _delete_restaurant_media(
+        attr_name="logo_url",
+        restaurant_id=restaurant_id,
+        db=db,
+        current_user=current_user,
+    )
+
+
+@router.delete("/media/cover")
+def delete_restaurant_cover(
+    restaurant_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(BRANDING_MEDIA_MANAGERS)),
+):
+    """Remove the restaurant's cover image and delete any tenant-owned uploaded asset."""
+    return _delete_restaurant_media(
+        attr_name="cover_image_url",
+        restaurant_id=restaurant_id,
+        db=db,
+        current_user=current_user,
+    )
+
 
 @router.put("/{restaurant_id}", response_model=RestaurantResponse)
 def update_specific_restaurant(

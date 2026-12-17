@@ -1,17 +1,23 @@
-import os
-import uuid
 import re
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Dict, Any, Tuple
+from urllib.parse import unquote, urlparse
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.core.database import get_db
-from app.core.dependencies import require_roles, get_current_user, resolve_explicit_tenant_id
+from app.core.dependencies import (
+    get_optional_current_user,
+    get_optional_table_session,
+    is_staff_user,
+    require_roles,
+    resolve_explicit_tenant_id,
+)
 from app.models.user import User, UserRole
 from app.models.feedback import Feedback, FeedbackDishRating, FeedbackPhoto
 from app.models.restaurant import Restaurant
+from app.models.table import Table, TableSession
 from app.models.order import Order, OrderStatus, PaymentStatus
 from app.services.storage_service import storage_service
 from app.schemas.feedback import (
@@ -21,9 +27,6 @@ from app.schemas.feedback import (
 )
 
 router = APIRouter(prefix="/feedback", tags=["Customer Feedback & Reviews"])
-
-UPLOAD_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "static", "uploads", "feedback")
-os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # Helper: Anti-Spam & Content Moderation Heuristics
 SUSPICIOUS_SPAM_PATTERNS = [
@@ -104,13 +107,18 @@ def format_feedback_response(fb: Feedback, google_url: Optional[str] = None) -> 
 
 # 1. Submit Customer Feedback
 @router.post("/", response_model=FeedbackResponse, status_code=status.HTTP_201_CREATED)
-def submit_feedback(data: FeedbackCreate, db: Session = Depends(get_db)):
+def submit_feedback(
+    data: FeedbackCreate,
+    table_session: Optional[TableSession] = Depends(get_optional_table_session),
+    db: Session = Depends(get_db),
+):
     """
     Submits customer ratings for individual dishes, food quality, service quality,
     cleanliness & ambience, and overall experience.
+    Requires explicit restaurant context (order_id, restaurant_id, restaurant_slug, or active table session).
     Enforces completed & paid order eligibility and duplicate submission prevention.
     """
-    # 1. Resolve and validate Order (if provided for verified review)
+    # 1. Resolve and validate Order / TableSession / Slug / Explicit Restaurant ID
     target_restaurant_id = data.restaurant_id
     order = None
     is_verified_dining = False
@@ -120,12 +128,12 @@ def submit_feedback(data: FeedbackCreate, db: Session = Depends(get_db)):
         if not order:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Order not found")
 
-        target_restaurant_id = order.restaurant_id
-        if data.restaurant_id and data.restaurant_id != target_restaurant_id:
+        if target_restaurant_id is not None and target_restaurant_id != order.restaurant_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Tenant mismatch: Order does not belong to the specified restaurant."
             )
+        target_restaurant_id = order.restaurant_id
 
         # 2. Enforce Order Eligibility: Must be COMPLETED or SERVED, and PAID
         order_status_val = order.status.value if hasattr(order.status, "value") else str(order.status)
@@ -139,7 +147,26 @@ def submit_feedback(data: FeedbackCreate, db: Session = Depends(get_db)):
 
         is_verified_dining = True
 
-    # Resolve fallback restaurant by slug or default; reject unknown slug with 404
+    if table_session is not None:
+        session_table = table_session.table
+        if not session_table or not session_table.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or inactive table for session",
+            )
+        if target_restaurant_id is not None and target_restaurant_id != session_table.restaurant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant feedback submission forbidden: table session belongs to another restaurant.",
+            )
+        if data.table_id is not None and data.table_id != table_session.table_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Table mismatch: table session does not match supplied table_id.",
+            )
+        target_restaurant_id = session_table.restaurant_id
+
+    # Resolve restaurant by slug when provided; reject unknown or mismatched slug
     if data.restaurant_slug is not None and data.restaurant_slug.strip():
         r = db.query(Restaurant).filter(
             Restaurant.slug == data.restaurant_slug.strip(),
@@ -147,19 +174,76 @@ def submit_feedback(data: FeedbackCreate, db: Session = Depends(get_db)):
         ).first()
         if not r:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Restaurant not found")
-        if target_restaurant_id and target_restaurant_id != r.id:
+        if target_restaurant_id is not None and target_restaurant_id != r.id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Tenant mismatch: restaurant_slug does not match target restaurant",
             )
         target_restaurant_id = r.id
-    if not target_restaurant_id:
-        target_restaurant_id = 1
 
-    # 3. Resolve Restaurant Profile
-    restaurant = db.query(Restaurant).filter(Restaurant.id == target_restaurant_id).first()
+    if not target_restaurant_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Restaurant context is required (provide order_id, restaurant_id, restaurant_slug, or an active table session).",
+        )
+
+    # 3. Resolve Active Restaurant Profile
+    restaurant = db.query(Restaurant).filter(
+        Restaurant.id == target_restaurant_id,
+        Restaurant.is_active == True,
+    ).first()
     if not restaurant:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Restaurant not found")
+
+    if data.table_id is not None:
+        table_obj = db.query(Table).filter(Table.id == data.table_id, Table.is_active == True).first()
+        if not table_obj:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active table not found")
+        if table_obj.restaurant_id != target_restaurant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant table_id is not permitted.",
+            )
+        if order and order.table_id is not None and order.table_id != data.table_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Table mismatch: supplied table_id does not match order table.",
+            )
+
+    # Validate attached photo URLs up front against this tenant's storage prefix before any DB write
+    validated_photo_urls: List[str] = []
+    if data.photo_urls:
+        expected_fb_prefix = f"uploads/tenants/{target_restaurant_id}/feedback/"
+        for p_url in data.photo_urls:
+            clean_url = (p_url or "").strip()
+            if not clean_url or ".." in clean_url or "\\" in clean_url:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid feedback photo URL.",
+                )
+            parsed = urlparse(clean_url)
+            if parsed.scheme and parsed.scheme.lower() not in ("http", "https"):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Unsupported photo URL scheme.",
+                )
+            normalized_path = unquote(parsed.path or clean_url)
+            tenant_match = re.search(r"(?:^|/)uploads/tenants/(\d+)/", normalized_path)
+            if tenant_match and int(tenant_match.group(1)) != target_restaurant_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cross-tenant media URL is not permitted.",
+                )
+            tenant_key = storage_service.extract_tenant_key_from_url(
+                clean_url,
+                expected_restaurant_id=target_restaurant_id,
+            )
+            if not tenant_key or not tenant_key.startswith(expected_fb_prefix):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Feedback photo URL must reference valid feedback media uploaded for this restaurant.",
+                )
+            validated_photo_urls.append(clean_url)
 
     # 4. Check for Duplicate Submission on this Order (if order is provided)
     if order:
@@ -248,12 +332,12 @@ def submit_feedback(data: FeedbackCreate, db: Session = Depends(get_db)):
             )
             db.add(dr)
 
-    # 7. Add Attached Photo URLs
-    if data.photo_urls:
-        for p_url in data.photo_urls:
+    # 7. Add Attached Photo URLs (already validated against target_restaurant_id)
+    if validated_photo_urls:
+        for clean_url in validated_photo_urls:
             photo = FeedbackPhoto(
                 feedback_id=feedback.id,
-                photo_url=p_url,
+                photo_url=clean_url,
                 moderation_status="APPROVED" if not is_spam else "FLAGGED"
             )
             db.add(photo)
@@ -263,15 +347,126 @@ def submit_feedback(data: FeedbackCreate, db: Session = Depends(get_db)):
 
     return format_feedback_response(feedback, restaurant.google_review_url)
 
-# 2. Upload Review Photo Endpoint with strict file validation & persistent storage
+# 2. Upload Review Photo Endpoint with tenant-scoped authorization & persistent storage
 @router.post("/upload-photo")
-async def upload_review_photo(file: UploadFile = File(...)):
+async def upload_review_photo(
+    file: UploadFile = File(...),
+    restaurant_id: Optional[int] = Query(None),
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    table_session: Optional[TableSession] = Depends(get_optional_table_session),
+    db: Session = Depends(get_db),
+):
     """
-    Secure customer photo upload for reviews.
-    Validates MIME type, file extension, magic bytes, and enforces 5MB size limit.
-    Stores photo either on persistent cloud object storage (S3/Cloudflare R2) or local storage.
+    Secure photo upload for customer reviews.
+    Requires a valid active table session OR an authenticated tenant staff/owner user.
+    Derives restaurant_id strictly from server-side identity and rejects cross-tenant mismatches.
     """
-    return await storage_service.save_image(file, folder="feedback", prefix="review")
+    target_restaurant_id: Optional[int] = None
+
+    if current_user is not None:
+        if is_staff_user(current_user):
+            target_restaurant_id = resolve_explicit_tenant_id(current_user, restaurant_id)
+            if table_session is not None:
+                session_table = table_session.table
+                if not session_table or not session_table.is_active:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Invalid or inactive table for session",
+                    )
+                if session_table.restaurant_id != target_restaurant_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Cross-tenant upload forbidden: table session belongs to another restaurant",
+                    )
+        else:
+            if table_session is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Active table session required for customer photo upload",
+                )
+    if target_restaurant_id is None and table_session is not None:
+        session_table = table_session.table
+        if not session_table or not session_table.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or inactive table for session",
+            )
+        target_restaurant_id = session_table.restaurant_id
+        if restaurant_id is not None and restaurant_id != target_restaurant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant upload forbidden: restaurant_id does not match active table session",
+            )
+
+    if target_restaurant_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication or valid active table session required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    restaurant = (
+        db.query(Restaurant)
+        .filter(Restaurant.id == target_restaurant_id, Restaurant.is_active == True)
+        .first()
+    )
+    if not restaurant:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Active restaurant not found",
+        )
+
+    tenant_folder = storage_service.build_tenant_folder(target_restaurant_id, "feedback")
+    result = await storage_service.save_image(file, folder=tenant_folder, prefix="review")
+    result["restaurant_id"] = target_restaurant_id
+    return result
+
+
+@router.delete("/photos/{photo_id}")
+def delete_feedback_photo(
+    photo_id: int,
+    restaurant_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles([
+        UserRole.PLATFORM_SUPER_ADMIN,
+        UserRole.RESTAURANT_OWNER,
+        UserRole.ADMIN,
+        UserRole.RESTAURANT_MANAGER,
+        UserRole.MANAGER,
+    ])),
+):
+    """Delete a feedback photo and its tenant-scoped stored object after verifying restaurant ownership."""
+    photo = db.query(FeedbackPhoto).filter(FeedbackPhoto.id == photo_id).first()
+    if not photo or not photo.feedback:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback photo not found")
+
+    owner_restaurant_id = photo.feedback.restaurant_id
+    if not owner_restaurant_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Feedback photo is not associated with a valid restaurant tenant",
+        )
+    if current_user.role != UserRole.PLATFORM_SUPER_ADMIN:
+        if owner_restaurant_id != current_user.restaurant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Cannot delete media belonging to another restaurant",
+            )
+    elif restaurant_id is not None and restaurant_id != owner_restaurant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Feedback photo belongs to a different restaurant",
+        )
+
+    photo_url = photo.photo_url
+    db.delete(photo)
+    db.commit()
+    storage_service.delete_tenant_media_by_url(photo_url, owner_restaurant_id)
+    return {
+        "message": "Feedback photo deleted",
+        "photo_id": photo_id,
+        "restaurant_id": owner_restaurant_id,
+    }
 
 # 3. Public Reviews for a Given Restaurant
 @router.get("/restaurant/{restaurant_id}", response_model=List[FeedbackResponse])

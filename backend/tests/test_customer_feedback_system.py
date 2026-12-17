@@ -298,12 +298,14 @@ def test_review_moderation_reporting_and_anti_spam(auth_tokens):
     assert res_report.json()["status"] == "FLAGGED"
 
 # 6. Test Photo Upload File Validation
-def test_photo_upload_validation():
+def test_photo_upload_validation(auth_tokens):
+    headers = {"Authorization": f"Bearer {auth_tokens['tenant_1']}"}
     # 1. Valid JPEG with legitimate JPEG magic bytes (\xff\xd8\xff)
     valid_jpeg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 200
     res_valid = client.post(
         "/api/v1/feedback/upload-photo",
-        files={"file": ("dish_photo.jpg", io.BytesIO(valid_jpeg_bytes), "image/jpeg")}
+        files={"file": ("dish_photo.jpg", io.BytesIO(valid_jpeg_bytes), "image/jpeg")},
+        headers=headers,
     )
     assert res_valid.status_code == 200
     assert "photo_url" in res_valid.json()
@@ -312,7 +314,8 @@ def test_photo_upload_validation():
     # 2. Disallowed executable extension
     res_exe = client.post(
         "/api/v1/feedback/upload-photo",
-        files={"file": ("malicious.exe", io.BytesIO(b"MZ\x90\x00"), "application/octet-stream")}
+        files={"file": ("malicious.exe", io.BytesIO(b"MZ\x90\x00"), "application/octet-stream")},
+        headers=headers,
     )
     assert res_exe.status_code == 400
     assert "only jpeg, png, and webp" in res_exe.json()["detail"].lower()
@@ -320,7 +323,8 @@ def test_photo_upload_validation():
     # 3. Spoofed extension with corrupted magic bytes
     res_spoofed = client.post(
         "/api/v1/feedback/upload-photo",
-        files={"file": ("fake.png", io.BytesIO(b"NOT_A_PNG_FILE"), "image/png")}
+        files={"file": ("fake.png", io.BytesIO(b"NOT_A_PNG_FILE"), "image/png")},
+        headers=headers,
     )
     assert res_spoofed.status_code == 400
     assert "corrupted or invalid image header" in res_spoofed.json()["detail"].lower()
@@ -329,7 +333,8 @@ def test_photo_upload_validation():
     oversized_bytes = b"\xff\xd8\xff" + (b"0" * (5 * 1024 * 1024 + 100))
     res_big = client.post(
         "/api/v1/feedback/upload-photo",
-        files={"file": ("giant.jpg", io.BytesIO(oversized_bytes), "image/jpeg")}
+        files={"file": ("giant.jpg", io.BytesIO(oversized_bytes), "image/jpeg")},
+        headers=headers,
     )
     assert res_big.status_code == 400
     assert "exceeds maximum allowed limit of 5mb" in res_big.json()["detail"].lower()

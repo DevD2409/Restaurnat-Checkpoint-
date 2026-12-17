@@ -96,6 +96,30 @@ export const restaurantApi = {
     const res = await apiClient.put<Restaurant>('/restaurants/', data);
     return res.data;
   },
+  uploadLogo: async (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await apiClient.post('/restaurants/media/logo', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  uploadCover: async (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await apiClient.post('/restaurants/media/cover', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  deleteLogo: async () => {
+    const res = await apiClient.delete('/restaurants/media/logo');
+    return res.data;
+  },
+  deleteCover: async () => {
+    const res = await apiClient.delete('/restaurants/media/cover');
+    return res.data;
+  },
 };
 
 // Tables & QR API
@@ -163,6 +187,18 @@ export const menuApi = {
   },
   toggleAvailability: async (id: number) => {
     const res = await apiClient.patch(`/menu/items/${id}/toggle-availability`);
+    return res.data;
+  },
+  uploadItemImage: async (itemId: number, file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await apiClient.post(`/menu/items/${itemId}/image`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  deleteItemImage: async (itemId: number) => {
+    const res = await apiClient.delete(`/menu/items/${itemId}/image`);
     return res.data;
   },
 };

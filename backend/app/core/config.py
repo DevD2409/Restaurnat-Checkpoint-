@@ -128,6 +128,7 @@ class Settings(BaseSettings):
     S3_SECRET_ACCESS_KEY: Optional[str] = None
     S3_REGION: str = "auto"
     S3_PUBLIC_BASE_URL: Optional[str] = None  # e.g., https://pub-<hash>.r2.dev or CDN domain
+    S3_PRESIGNED_URL_EXPIRY_SECONDS: int = 900  # 15 minutes default for private object presigned URLs
 
     # Error Monitoring
     SENTRY_DSN: Optional[str] = None
@@ -142,6 +143,8 @@ class Settings(BaseSettings):
         env_lower = self.ENVIRONMENT.lower()
         if self.STORAGE_BACKEND not in ("local", "s3"):
             raise ValueError("STORAGE_BACKEND must be either 'local' or 's3'!")
+        if not (60 <= self.S3_PRESIGNED_URL_EXPIRY_SECONDS <= 604800):
+            raise ValueError("S3_PRESIGNED_URL_EXPIRY_SECONDS must be between 60 and 604800 seconds!")
         if env_lower == "production" and self.SEED_DEMO_DATA is True:
             raise ValueError("In production, SEED_DEMO_DATA must never be enabled!")
         if env_lower in ["production", "staging"]:
@@ -175,8 +178,29 @@ class Settings(BaseSettings):
                         "PLATFORM_RAZORPAY_KEY_ID, PLATFORM_RAZORPAY_KEY_SECRET, and PLATFORM_RAZORPAY_WEBHOOK_SECRET must be configured!"
                     )
             if self.STORAGE_BACKEND == "s3":
-                if not (self.S3_BUCKET_NAME and self.S3_ENDPOINT_URL and self.S3_ACCESS_KEY_ID and self.S3_SECRET_ACCESS_KEY):
-                    raise ValueError(f"In {env_lower} with STORAGE_BACKEND='s3', all S3/R2 credentials (BUCKET, ENDPOINT, ACCESS_KEY, SECRET_KEY) must be provided!")
+                required_s3_fields = (
+                    ("S3_BUCKET_NAME", self.S3_BUCKET_NAME),
+                    ("S3_ENDPOINT_URL", self.S3_ENDPOINT_URL),
+                    ("S3_ACCESS_KEY_ID", self.S3_ACCESS_KEY_ID),
+                    ("S3_SECRET_ACCESS_KEY", self.S3_SECRET_ACCESS_KEY),
+                    ("S3_PUBLIC_BASE_URL", self.S3_PUBLIC_BASE_URL),
+                    ("S3_REGION", self.S3_REGION),
+                )
+                missing_s3 = [name for name, val in required_s3_fields if not (val and str(val).strip())]
+                if missing_s3:
+                    raise ValueError(
+                        f"In {env_lower} with STORAGE_BACKEND='s3', missing required S3/R2 settings: {', '.join(missing_s3)}"
+                    )
+                endpoint_val = str(self.S3_ENDPOINT_URL).strip().lower()
+                public_base_val = str(self.S3_PUBLIC_BASE_URL).strip().lower()
+                if not endpoint_val.startswith("https://"):
+                    raise ValueError(f"In {env_lower}, S3_ENDPOINT_URL must use https://")
+                if not public_base_val.startswith(("https://", "http://")):
+                    raise ValueError(f"In {env_lower}, S3_PUBLIC_BASE_URL must be a valid HTTP(S) URL")
+                if "r2.cloudflarestorage.com" in public_base_val:
+                    raise ValueError(
+                        f"In {env_lower}, S3_PUBLIC_BASE_URL must be a browser-accessible public/CDN URL, not the private R2 S3 API endpoint"
+                    )
             if self.ENABLE_TRANSACTIONAL_EMAIL and (not self.RESEND_API_KEY or not self.RESEND_FROM_EMAIL):
                 raise ValueError(f"In {env_lower}, when ENABLE_TRANSACTIONAL_EMAIL is True, RESEND_API_KEY and RESEND_FROM_EMAIL must be provided!")
         return self

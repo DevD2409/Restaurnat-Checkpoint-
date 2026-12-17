@@ -235,12 +235,21 @@ def health_readiness():
     finally:
         db.close()
 
+    from app.services.storage_service import storage_service
+
+    if not storage_service.is_ready():
+        logger.error("Readiness check failed - media storage unavailable.")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service not ready: media storage unavailable",
+        )
+
     return {
         "status": "ready",
         "service": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "environment": settings.ENVIRONMENT,
-        "storage_backend": settings.STORAGE_BACKEND
+        "storage_backend": settings.STORAGE_BACKEND,
     }
 
 # WebSockets Privileged Access Matrix

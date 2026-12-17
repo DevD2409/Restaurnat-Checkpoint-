@@ -1,12 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   UtensilsCrossed, Plus, Edit, Trash2, Check,
-  AlertCircle, Sparkles, Flame, ToggleLeft, ToggleRight, X
+  AlertCircle, Sparkles, Flame, ToggleLeft, ToggleRight, X, Upload
 } from 'lucide-react';
 import { menuApi } from '../../services/api';
+import { useAuth } from '../../context/AuthContext';
 import { MenuCategory, MenuItem } from '../../types';
+import { resolveMediaUrl } from '../../config/runtime';
+
+const MENU_MEDIA_ALLOWED_ROLES = new Set([
+  'PLATFORM_SUPER_ADMIN',
+  'RESTAURANT_OWNER',
+  'RESTAURANT_MANAGER',
+  'ADMIN',
+  'MANAGER',
+]);
 
 export const MenuManagementPage: React.FC = () => {
+  const { user } = useAuth();
+  const canManageMenuMedia = Boolean(user && MENU_MEDIA_ALLOWED_ROLES.has(user.role));
   const [categories, setCategories] = useState<MenuCategory[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -23,6 +35,12 @@ export const MenuManagementPage: React.FC = () => {
   const [formIsBestseller, setFormIsBestseller] = useState(false);
   const [formPrepTime, setFormPrepTime] = useState(15);
   const [formImgUrl, setFormImgUrl] = useState('');
+  const [pendingImageFile, setPendingImageFile] = useState<File | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [deletingImage, setDeletingImage] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [imageSuccess, setImageSuccess] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [formSpice, setFormSpice] = useState<'Mild' | 'Medium' | 'Hot' | 'Extra Hot'>('Medium');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -53,6 +71,10 @@ export const MenuManagementPage: React.FC = () => {
     setFormIsBestseller(false);
     setFormPrepTime(15);
     setFormImgUrl('');
+    setPendingImageFile(null);
+    setImageError(null);
+    setImageSuccess(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setFormSpice('Medium');
     setShowItemModal(true);
   };
@@ -66,8 +88,34 @@ export const MenuManagementPage: React.FC = () => {
     setFormIsBestseller(item.is_bestseller);
     setFormPrepTime(item.preparation_time);
     setFormImgUrl(item.image_url || '');
+    setPendingImageFile(null);
+    setImageError(null);
+    setImageSuccess(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setFormSpice(item.spice_level || 'Medium');
     setShowItemModal(true);
+  };
+
+  const handleRemoveDishImage = async () => {
+    if (!editingItem || !formImgUrl.trim() || deletingImage || uploadingImage || isSubmitting || !canManageMenuMedia) {
+      return;
+    }
+    setDeletingImage(true);
+    setImageError(null);
+    setImageSuccess(null);
+    try {
+      await menuApi.deleteItemImage(editingItem.id);
+      setFormImgUrl('');
+      setEditingItem((prev) => (prev ? { ...prev, image_url: undefined } : prev));
+      setPendingImageFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setImageSuccess('Dish image removed successfully.');
+      await fetchCategories();
+    } catch (err: any) {
+      setImageError(err?.response?.data?.detail || 'Failed to remove dish image.');
+    } finally {
+      setDeletingImage(false);
+    }
   };
 
   const handleSaveItem = async (e: React.FormEvent) => {
@@ -88,7 +136,7 @@ export const MenuManagementPage: React.FC = () => {
           spice_level: formSpice,
         });
       } else {
-        await menuApi.createItem({
+        const created = await menuApi.createItem({
           category_id: selectedCatId,
           name: formName,
           description: formDesc,
@@ -100,6 +148,24 @@ export const MenuManagementPage: React.FC = () => {
           image_url: formImgUrl || undefined,
           spice_level: formSpice,
         });
+        if (pendingImageFile && created?.id && canManageMenuMedia) {
+          try {
+            const imgRes = await menuApi.uploadItemImage(created.id, pendingImageFile);
+            if (imgRes?.image_url) {
+              setFormImgUrl(imgRes.image_url);
+            }
+          } catch (uploadErr: any) {
+            setEditingItem(created);
+            setPendingImageFile(null);
+            if (fileInputRef.current) fileInputRef.current.value = '';
+            setImageError(
+              uploadErr?.response?.data?.detail ||
+                'Dish was created, but image upload failed. Please retry upload.'
+            );
+            await fetchCategories();
+            return;
+          }
+        }
       }
       setShowItemModal(false);
       await fetchCategories();
@@ -352,15 +418,113 @@ export const MenuManagementPage: React.FC = () => {
 
               <div>
                 <label className="block text-zinc-300 font-semibold mb-1 uppercase tracking-wider text-[10px]">
-                  Food Photo URL
+                  Food Photo URL or Upload
                 </label>
-                <input
-                  type="url"
-                  value={formImgUrl}
-                  onChange={(e) => setFormImgUrl(e.target.value)}
-                  placeholder="https://images.unsplash.com/..."
-                  className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-white focus:outline-none focus:border-brand-500"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={formImgUrl}
+                    onChange={(e) => setFormImgUrl(e.target.value)}
+                    disabled={!canManageMenuMedia || uploadingImage || deletingImage}
+                    placeholder="https://images.unsplash.com/... or upload image"
+                    className="flex-1 px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-white focus:outline-none focus:border-brand-500 disabled:opacity-60"
+                  />
+                  {canManageMenuMedia && (
+                    <label
+                      className={`px-3 py-2 rounded-xl bg-zinc-800 border border-zinc-700 text-zinc-200 flex items-center gap-1.5 font-semibold whitespace-nowrap ${
+                        uploadingImage || deletingImage || isSubmitting
+                          ? 'opacity-50 cursor-not-allowed pointer-events-none'
+                          : 'hover:bg-zinc-700 cursor-pointer'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{uploadingImage ? 'Uploading...' : 'Upload'}</span>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        disabled={uploadingImage || deletingImage || isSubmitting}
+                        className="hidden"
+                        onChange={async (e) => {
+                          const inputEl = e.target;
+                          const file = inputEl.files?.[0];
+                          if (!file) return;
+                          if (file.size > 5 * 1024 * 1024) {
+                            setImageError('Image exceeds maximum 5MB limit.');
+                            setImageSuccess(null);
+                            inputEl.value = '';
+                            return;
+                          }
+                          setImageError(null);
+                          setImageSuccess(null);
+                          if (!editingItem) {
+                            setPendingImageFile(file);
+                            inputEl.value = '';
+                            return;
+                          }
+                          setUploadingImage(true);
+                          try {
+                            const res = await menuApi.uploadItemImage(editingItem.id, file);
+                            if (res?.image_url) {
+                              setFormImgUrl(res.image_url);
+                              setEditingItem((prev) =>
+                                prev ? { ...prev, image_url: res.image_url } : prev
+                              );
+                              setImageSuccess('Dish image uploaded.');
+                              await fetchCategories();
+                            }
+                          } catch (err: any) {
+                            setImageError(err?.response?.data?.detail || 'Failed to upload dish image.');
+                          } finally {
+                            inputEl.value = '';
+                            setUploadingImage(false);
+                          }
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+                {pendingImageFile && !editingItem && (
+                  <div className="mt-1 flex items-center gap-2 text-[11px] text-amber-400">
+                    <span>Selected file will upload when dish is saved: {pendingImageFile.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingImageFile(null);
+                        if (fileInputRef.current) fileInputRef.current.value = '';
+                      }}
+                      className="text-zinc-400 hover:text-white underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+                {imageError && (
+                  <p className="text-[11px] text-red-400 mt-1">{imageError}</p>
+                )}
+                {imageSuccess && (
+                  <p className="text-[11px] text-emerald-400 mt-1">{imageSuccess}</p>
+                )}
+                {formImgUrl && (
+                  <div className="mt-2 flex items-center gap-3">
+                    <img
+                      src={resolveMediaUrl(formImgUrl)}
+                      alt="Dish preview"
+                      className="w-16 h-16 rounded-xl object-cover border border-zinc-700"
+                    />
+                    {editingItem && canManageMenuMedia && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveDishImage}
+                        disabled={deletingImage || uploadingImage || isSubmitting}
+                        className="px-2.5 py-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 hover:text-red-300 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{deletingImage ? 'Removing...' : 'Remove Image'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center space-x-2 pt-1">
@@ -378,8 +542,8 @@ export const MenuManagementPage: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={isSubmitting}
-                className="w-full py-2.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-white font-bold text-xs shadow-lg shadow-brand-500/25 transition mt-2"
+                disabled={isSubmitting || uploadingImage || deletingImage}
+                className="w-full py-2.5 rounded-xl bg-brand-500 hover:bg-brand-600 text-white font-bold text-xs shadow-lg shadow-brand-500/25 transition mt-2 disabled:opacity-60"
               >
                 {isSubmitting ? 'Saving...' : 'Save Dish'}
               </button>
