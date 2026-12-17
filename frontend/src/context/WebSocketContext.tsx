@@ -5,6 +5,7 @@ import {
   WebSocketConnectionStatus,
 } from '../services/websocket';
 import { useAuth } from './AuthContext';
+import { shouldBlockProtectedWebSocket } from '../utils/authRouting';
 
 export interface ConnectChannelOptions {
   restaurantId?: number;
@@ -49,10 +50,23 @@ export const WebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, []);
 
+  useEffect(() => {
+    if (user?.must_change_password) {
+      wsService.disconnect();
+    }
+  }, [user?.must_change_password]);
+
   const connectChannel = (
     channelOrPath: string,
     optionsOrRestaurantId?: number | ConnectChannelOptions
   ) => {
+    if (shouldBlockProtectedWebSocket(user, channelOrPath)) {
+      wsService.disconnect();
+      setConnectionStatus('UNAUTHORIZED');
+      setAuthError('Password rotation required before connecting to protected channels.');
+      return;
+    }
+
     const options: ConnectChannelOptions =
       typeof optionsOrRestaurantId === 'number'
         ? { restaurantId: optionsOrRestaurantId }

@@ -20,6 +20,18 @@ export interface User {
   phone_number?: string;
   shift?: string;
   is_active: boolean;
+  must_change_password?: boolean;
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
+  role: UserRole;
+  full_name: string;
+  username: string;
+  restaurant_id?: number | null;
+  restaurant_slug?: string | null;
+  must_change_password?: boolean;
 }
 
 export interface Restaurant {

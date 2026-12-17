@@ -1,23 +1,29 @@
 import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { Utensils, Lock, User, ArrowRight, ShieldCheck, AlertCircle } from 'lucide-react';
+import { useNavigate, Link, Navigate } from 'react-router-dom';
+import { Utensils, Lock, User, ArrowRight, AlertCircle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { getDefaultRouteForUser } from '../../utils/authRouting';
 
 export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
-  const { login } = useAuth();
+  const { user, loading: authLoading, login } = useAuth();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  if (!authLoading && user) {
+    return <Navigate to={getDefaultRouteForUser(user)} replace />;
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      await login({ username, password });
-      navigate('/admin/overview');
+      const authenticatedUser = await login({ username, password });
+      setPassword('');
+      navigate(getDefaultRouteForUser(authenticatedUser), { replace: true });
     } catch (err: any) {
       setError(err?.response?.data?.detail || 'Invalid username or password');
     } finally {

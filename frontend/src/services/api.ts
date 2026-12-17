@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { getApiBaseUrl } from '../config/runtime';
 import {
-  User, Restaurant, Table, MenuCategory, MenuItem,
+  User, LoginResponse, Restaurant, Table, MenuCategory, MenuItem,
   Order, ServiceRequest, Reservation, Bill, BillSplit,
   AnalyticsResponse, ServiceRequestStatus, OrderStatus,
   Feedback, FeedbackAnalytics
@@ -55,11 +55,15 @@ apiClient.interceptors.response.use(
 // Auth & Staff API
 export const authApi = {
   login: async (credentials: { username: string; password: string }) => {
-    const res = await apiClient.post('/auth/login', credentials);
+    const res = await apiClient.post<LoginResponse>('/auth/login', credentials);
     return res.data;
   },
   getMe: async () => {
     const res = await apiClient.get<User>('/auth/me');
+    return res.data;
+  },
+  changePassword: async (payload: { current_password: string; new_password: string }) => {
+    const res = await apiClient.post<{ message: string }>('/auth/change-password', payload);
     return res.data;
   },
   listStaff: async () => {

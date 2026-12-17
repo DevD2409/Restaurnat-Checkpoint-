@@ -37,9 +37,11 @@ import { CustomerFeedbackPage } from './pages/admin/CustomerFeedbackPage';
 
 // Auth & Platform Pages
 import { LoginPage } from './pages/auth/LoginPage';
+import { ChangePasswordPage } from './pages/auth/ChangePasswordPage';
 import { OnboardingPage } from './pages/auth/OnboardingPage';
 import { PlatformAdminPage } from './pages/platform/PlatformAdminPage';
 import { LegalCompliancePage } from './pages/public/LegalCompliancePage';
+import { ProtectedRoute } from './components/ProtectedRoute';
 
 export function App() {
   return (
@@ -52,7 +54,14 @@ export function App() {
               <Route path="/" element={<Navigate to="/menu" replace />} />
 
               {/* SaaS Platform Super Admin & Tenant Onboarding */}
-              <Route path="/platform" element={<PlatformAdminPage />} />
+              <Route
+                path="/platform"
+                element={
+                  <ProtectedRoute allowedRoles={['PLATFORM_SUPER_ADMIN']}>
+                    <PlatformAdminPage />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/onboard" element={<OnboardingPage />} />
 
               {/* Multi-Tenant Scoped Customer Routes */}
@@ -95,15 +104,65 @@ export function App() {
               </Route>
 
               {/* Kitchen Display System */}
-              <Route path="/kitchen" element={<KitchenLayout />}>
+              <Route
+                path="/kitchen"
+                element={
+                  <ProtectedRoute
+                    allowedRoles={[
+                      'PLATFORM_SUPER_ADMIN',
+                      'RESTAURANT_OWNER',
+                      'RESTAURANT_MANAGER',
+                      'ADMIN',
+                      'MANAGER',
+                      'KITCHEN',
+                    ]}
+                  >
+                    <KitchenLayout />
+                  </ProtectedRoute>
+                }
+              >
                 <Route index element={<KitchenDisplayPage />} />
               </Route>
 
               {/* Staff / Waiter Portal */}
-              <Route path="/staff" element={<StaffDashboardPage />} />
+              <Route
+                path="/staff"
+                element={
+                  <ProtectedRoute
+                    allowedRoles={[
+                      'PLATFORM_SUPER_ADMIN',
+                      'RESTAURANT_OWNER',
+                      'RESTAURANT_MANAGER',
+                      'ADMIN',
+                      'MANAGER',
+                      'WAITER',
+                      'CASHIER',
+                    ]}
+                  >
+                    <StaffDashboardPage />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Restaurant Administration */}
-              <Route path="/admin" element={<AdminLayout />}>
+              <Route
+                path="/admin"
+                element={
+                  <ProtectedRoute
+                    allowedRoles={[
+                      'PLATFORM_SUPER_ADMIN',
+                      'RESTAURANT_OWNER',
+                      'RESTAURANT_MANAGER',
+                      'ADMIN',
+                      'MANAGER',
+                      'CASHIER',
+                      'WAITER',
+                    ]}
+                  >
+                    <AdminLayout />
+                  </ProtectedRoute>
+                }
+              >
                 <Route index element={<Navigate to="/admin/overview" replace />} />
                 <Route path="overview" element={<OverviewPage />} />
                 <Route path="analytics" element={<AnalyticsPage />} />
@@ -119,6 +178,14 @@ export function App() {
 
               {/* Staff Authentication */}
               <Route path="/login" element={<LoginPage />} />
+              <Route
+                path="/change-password"
+                element={
+                  <ProtectedRoute allowPendingPasswordChange>
+                    <ChangePasswordPage />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Public Legal & Compliance Routes */}
               <Route path="/terms" element={<LegalCompliancePage initialTab="terms" />} />

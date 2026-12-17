@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { User, UserRole } from '../types';
 import { authApi } from '../services/api';
 
@@ -6,7 +6,9 @@ interface AuthContextType {
   user: User | null;
   token: string | null;
   loading: boolean;
-  login: (credentials: { username: string; password: string }) => Promise<void>;
+  mustChangePassword: boolean;
+  login: (credentials: { username: string; password: string }) => Promise<User>;
+  refreshUser: () => Promise<User | null>;
   logout: () => void;
   hasRole: (roles: UserRole[]) => boolean;
 }
@@ -18,36 +20,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
   const [loading, setLoading] = useState<boolean>(true);
 
-  useEffect(() => {
-    const fetchUser = async () => {
-      if (!token) {
-        setLoading(false);
-        return;
-      }
-      try {
-        const currentUser = await authApi.getMe();
-        setUser(currentUser);
-      } catch (err) {
-        console.error('Failed to restore session:', err);
-        localStorage.removeItem('token');
-        setToken(null);
-        setUser(null);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchUser();
-  }, [token]);
-
-  const login = async (credentials: { username: string; password: string }) => {
-    const response = await authApi.login(credentials);
-    localStorage.setItem('token', response.access_token);
-    setToken(response.access_token);
-    const currentUser = await authApi.getMe();
-    setUser(currentUser);
-  };
-
-  const logout = () => {
+  const clearSessionState = useCallback(() => {
     localStorage.removeItem('token');
     try {
       sessionStorage.removeItem('smart_restaurant_session_token');
@@ -57,6 +30,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setToken(null);
     setUser(null);
+  }, []);
+
+  const refreshUser = useCallback(async (): Promise<User | null> => {
+    const activeToken = token || localStorage.getItem('token');
+    if (!activeToken) {
+      setUser(null);
+      return null;
+    }
+    try {
+      const currentUser = await authApi.getMe();
+      setUser(currentUser);
+      return currentUser;
+    } catch {
+      clearSessionState();
+      return null;
+    }
+  }, [token, clearSessionState]);
+
+  useEffect(() => {
+    const fetchUser = async () => {
+      if (!token) {
+        setUser(null);
+        setLoading(false);
+        return;
+      }
+      try {
+        const currentUser = await authApi.getMe();
+        setUser(currentUser);
+      } catch {
+        clearSessionState();
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchUser();
+  }, [token, clearSessionState]);
+
+  const login = async (credentials: { username: string; password: string }): Promise<User> => {
+    const response = await authApi.login(credentials);
+    localStorage.setItem('token', response.access_token);
+    setToken(response.access_token);
+    try {
+      const currentUser = await authApi.getMe();
+      const normalizedUser: User = {
+        ...currentUser,
+        must_change_password:
+          currentUser.must_change_password ?? Boolean(response.must_change_password),
+      };
+      setUser(normalizedUser);
+      return normalizedUser;
+    } catch (err) {
+      clearSessionState();
+      throw err;
+    }
+  };
+
+  const logout = () => {
+    clearSessionState();
   };
 
   const hasRole = (roles: UserRole[]) => {
@@ -64,8 +95,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return roles.includes(user.role);
   };
 
+  const mustChangePassword = Boolean(user?.must_change_password);
+
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, logout, hasRole }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        token,
+        loading,
+        mustChangePassword,
+        login,
+        refreshUser,
+        logout,
+        hasRole,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
