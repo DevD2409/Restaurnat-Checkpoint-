@@ -104,6 +104,7 @@ export interface DishRating {
 export interface FeedbackPhoto {
   id?: number;
   photo_url: string;
+  signed_url?: string;
   file_size_bytes?: number;
   mime_type?: string;
   moderation_status?: string;

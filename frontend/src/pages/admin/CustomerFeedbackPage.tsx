@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { feedbackApi, restaurantApi } from '../../services/api';
 import { Feedback, FeedbackAnalytics } from '../../types';
-import { resolveMediaUrl } from '../../config/runtime';
+import { PrivateMediaImage } from '../../components/PrivateMediaImage';
 
 export const CustomerFeedbackPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
@@ -551,9 +551,11 @@ export const CustomerFeedbackPage: React.FC = () => {
                 {fb.photos && fb.photos.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-1">
                     {fb.photos.map((p, idx) => (
-                      <img
-                        key={idx}
-                        src={resolveMediaUrl(p.photo_url)}
+                      <PrivateMediaImage
+                        key={p.id ?? idx}
+                        photoId={p.id}
+                        photoUrl={p.photo_url}
+                        signedUrl={p.signed_url}
                         alt="Customer upload"
                         className="w-16 h-16 rounded-xl object-cover border border-zinc-700"
                       />

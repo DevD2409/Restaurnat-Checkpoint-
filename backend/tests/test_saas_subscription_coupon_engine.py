@@ -40,8 +40,47 @@ def auth_tokens():
     db.close()
     return {
         "owner": owner_token,
+        "owner_restaurant_id": owner.restaurant_id,
         "superadmin": superadmin_token
     }
+
+
+@pytest.fixture
+def launch50_coupon():
+    """Ensure deterministic LAUNCH50 promo coupon in isolated test DB without touching seed_data."""
+    db = SessionLocal()
+    try:
+        coupon = db.query(SubscriptionCoupon).filter(SubscriptionCoupon.code == "LAUNCH50").first()
+        if not coupon:
+            coupon = SubscriptionCoupon(
+                code="LAUNCH50",
+                discount_paise=0,
+                discount_type="PERCENTAGE",
+                discount_percentage=50.0,
+                eligible_plan_codes="*",
+                max_uses_global=1000,
+                max_uses_per_restaurant=100,
+                times_used=0,
+                is_active=True,
+            )
+            db.add(coupon)
+            db.commit()
+            db.refresh(coupon)
+        else:
+            db.query(SubscriptionCouponRedemption).filter(
+                SubscriptionCouponRedemption.coupon_id == coupon.id
+            ).delete(synchronize_session=False)
+            coupon.discount_type = "PERCENTAGE"
+            coupon.discount_percentage = 50.0
+            coupon.eligible_plan_codes = "*"
+            coupon.max_uses_global = 1000
+            coupon.max_uses_per_restaurant = 100
+            coupon.times_used = 0
+            coupon.is_active = True
+            db.commit()
+        return coupon.code
+    finally:
+        db.close()
 
 # 1. Test Tax-Inclusive Integer Paise Plans: Monthly ₹999 (99900 paise) & Yearly ₹9,999 (999900 paise)
 def test_subscription_plans_integer_paise():
@@ -69,7 +108,7 @@ def test_subscription_plans_integer_paise():
     assert yearly["entitlements"]["multi_branch"] is True
 
 # 2. Test Retired Legacy Coupons Blocked & Promotional Vouchers Validated on Direct Pricing
-def test_coupon_validation_monthly_and_yearly_discounts():
+def test_coupon_validation_monthly_and_yearly_discounts(launch50_coupon):
     # Legacy pricing coupons MONTHLY999 / YEARLY9999 are permanently retired
     res_ret_m = client.post("/api/v1/subscriptions/coupons/validate", json={
         "code": "MONTHLY999",
@@ -272,8 +311,9 @@ def test_subscription_renewal_extends_expiration(monkeypatch, auth_tokens):
     monkeypatch.setattr(settings, "PLATFORM_RAZORPAY_KEY_SECRET", "unit_renew_platform_secret")
     monkeypatch.setattr(settings, "PLATFORM_RAZORPAY_WEBHOOK_SECRET", "unit_renew_webhook_secret")
 
+    owner_restaurant_id = auth_tokens["owner_restaurant_id"]
     db = SessionLocal()
-    rest = db.query(Restaurant).filter(Restaurant.id == 2).first()
+    rest = db.query(Restaurant).filter(Restaurant.id == owner_restaurant_id).first()
     future_date = datetime.now() + timedelta(days=20)
     rest.subscription_expires_at = future_date
     rest.subscription_status = "ACTIVE"
@@ -307,9 +347,14 @@ def test_subscription_renewal_extends_expiration(monkeypatch, auth_tokens):
 
     # Verify that expiration was extended from future_date + 30 days (~50 days from now)
     db = SessionLocal()
-    updated_rest = db.query(Restaurant).filter(Restaurant.id == 2).first()
+    updated_rest = db.query(Restaurant).filter(Restaurant.id == owner_restaurant_id).first()
     expected_min = future_date + timedelta(days=29)
-    assert updated_rest.subscription_expires_at >= expected_min
+    actual_exp = (
+        updated_rest.subscription_expires_at.replace(tzinfo=None)
+        if updated_rest.subscription_expires_at and updated_rest.subscription_expires_at.tzinfo
+        else updated_rest.subscription_expires_at
+    )
+    assert actual_exp >= expected_min
     db.close()
 
 # 8. Test Grace Period and Expiry Evaluation Logic

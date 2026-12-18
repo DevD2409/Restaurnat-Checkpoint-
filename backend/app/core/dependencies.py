@@ -28,6 +28,8 @@ MANAGEMENT_ROLES: List[UserRole] = [
     UserRole.MANAGER,
 ]
 
+FEEDBACK_PRIVATE_MEDIA_ROLES: List[UserRole] = MANAGEMENT_ROLES
+
 KITCHEN_ROLES: List[UserRole] = [
     UserRole.PLATFORM_SUPER_ADMIN,
     UserRole.RESTAURANT_OWNER,
@@ -339,6 +341,58 @@ def authorize_staff_or_table_session_for_table(
     )
 
 
+def table_session_owns_feedback(table_session: Optional[TableSession], feedback) -> bool:
+    """
+    Verify that an active TableSession explicitly owns the target Feedback record:
+    - Same active table and restaurant.
+    - Explicit session relationship via `feedback.session_id` or `order.session_id`.
+    - For legacy sessionless orders (`order.session_id is None` and `feedback.session_id is None`),
+      enforces strict timestamp inequality (`created_at > started_at`) without truncation.
+    - Orderless feedback without an explicit `session_id` is denied to eliminate same-second overlap.
+    """
+    if table_session is None or feedback is None:
+        return False
+    session_table = table_session.table
+    if not session_table or not session_table.is_active:
+        return False
+    if feedback.restaurant_id != session_table.restaurant_id:
+        return False
+
+    order = getattr(feedback, "order", None)
+    fb_session_id = getattr(feedback, "session_id", None)
+    if fb_session_id is not None:
+        if fb_session_id != table_session.id:
+            return False
+        if getattr(feedback, "table_id", None) is not None and feedback.table_id != table_session.table_id:
+            return False
+        if getattr(feedback, "order_id", None) is not None and order is not None:
+            if order.restaurant_id != session_table.restaurant_id:
+                return False
+            if order.table_id is not None and order.table_id != table_session.table_id:
+                return False
+            if order.session_id is not None and order.session_id != table_session.id:
+                return False
+        return True
+
+    if getattr(feedback, "order_id", None) is not None and order is not None:
+        if order.restaurant_id != session_table.restaurant_id:
+            return False
+        if order.session_id is not None:
+            if order.session_id != table_session.id:
+                return False
+            if order.table_id is not None and order.table_id != table_session.table_id:
+                return False
+            return True
+        if order.table_id != table_session.table_id:
+            return False
+        if feedback.created_at is not None and table_session.started_at is not None:
+            return _normalize_naive_utc(feedback.created_at) > _normalize_naive_utc(table_session.started_at)
+        return False
+
+    # Orderless feedback lacking explicit `session_id` cannot safely distinguish same-second table reuse.
+    return False
+
+
 def get_tenant_id(
     current_user: User = Depends(get_current_user),
     requested_tenant_id: Optional[int] = Query(None)
@@ -364,11 +418,11 @@ def ensure_tenant_media_writable(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Restaurant profile not found")
 
     if current_user.role != UserRole.PLATFORM_SUPER_ADMIN:
-        sub_status = (restaurant.subscription_status or "").strip().upper()
-        if not restaurant.is_active or sub_status in ("SUSPENDED", "CANCELLED"):
+        live_status = (restaurant.evaluate_subscription_status() or "").strip().upper()
+        if not restaurant.is_active or live_status in ("SUSPENDED", "CANCELLED", "EXPIRED"):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Access denied: Media operations are disabled while the restaurant account is inactive or suspended.",
+                detail="Access denied: Media operations are disabled while the restaurant account is inactive, suspended, or expired.",
             )
     return restaurant
 

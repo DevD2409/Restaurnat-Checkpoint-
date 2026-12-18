@@ -118,6 +118,18 @@ def update_restaurant_profile(
         raise HTTPException(status_code=404, detail="Restaurant profile not found")
 
     update_dict = update_data.model_dump(exclude_unset=True)
+    storage_service.validate_tenant_media_reference(
+        update_dict.get("logo_url"),
+        expected_restaurant_id=target_id,
+        allowed_categories=frozenset({"logos"}),
+        field_name="logo_url",
+    )
+    storage_service.validate_tenant_media_reference(
+        update_dict.get("cover_image_url"),
+        expected_restaurant_id=target_id,
+        allowed_categories=frozenset({"covers"}),
+        field_name="cover_image_url",
+    )
 
     if current_user.role not in [UserRole.PLATFORM_SUPER_ADMIN, UserRole.RESTAURANT_OWNER, UserRole.ADMIN]:
         disallowed = update_dict.keys() & OWNER_ONLY_FIELDS
@@ -196,6 +208,8 @@ async def _upload_restaurant_media(
     return {
         attr_name: result["photo_url"],
         "photo_url": result["photo_url"],
+        "signed_url": result.get("signed_url"),
+        "visibility": result.get("visibility", "public"),
         "restaurant_id": target_id,
         "key": result["key"],
         "storage_backend": result["storage_backend"],
@@ -311,6 +325,18 @@ def update_specific_restaurant(
         raise HTTPException(status_code=404, detail="Restaurant profile not found")
 
     update_dict = update_data.model_dump(exclude_unset=True)
+    storage_service.validate_tenant_media_reference(
+        update_dict.get("logo_url"),
+        expected_restaurant_id=restaurant_id,
+        allowed_categories=frozenset({"logos"}),
+        field_name="logo_url",
+    )
+    storage_service.validate_tenant_media_reference(
+        update_dict.get("cover_image_url"),
+        expected_restaurant_id=restaurant_id,
+        allowed_categories=frozenset({"covers"}),
+        field_name="cover_image_url",
+    )
 
     if current_user.role not in [UserRole.PLATFORM_SUPER_ADMIN, UserRole.RESTAURANT_OWNER, UserRole.ADMIN]:
         disallowed = update_dict.keys() & OWNER_ONLY_FIELDS

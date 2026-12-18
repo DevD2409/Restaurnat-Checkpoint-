@@ -10,7 +10,7 @@ import { orderApi, feedbackApi, restaurantApi, tableApi } from '../../services/a
 import { useWebSocket } from '../../context/WebSocketContext';
 import { useCart } from '../../context/CartContext';
 import { Order, OrderStatus } from '../../types';
-import { resolveMediaUrl } from '../../config/runtime';
+import { PrivateMediaImage } from '../../components/PrivateMediaImage';
 
 export const OrderTrackingPage: React.FC = () => {
   const { orderId, qrToken } = useParams<{ orderId: string; qrToken: string }>();
@@ -34,6 +34,8 @@ export const OrderTrackingPage: React.FC = () => {
   const [comment, setComment] = useState('');
   const [dishRatings, setDishRatings] = useState<Record<string, { rating: number; comment?: string }>>({});
   const [uploadedPhotos, setUploadedPhotos] = useState<string[]>([]);
+  const [photoPreviewUrls, setPhotoPreviewUrls] = useState<Record<string, string>>({});
+  const [photoUploadTokens, setPhotoUploadTokens] = useState<Record<string, string>>({});
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const { lastEvent, connectChannel, connectionStatus } = useWebSocket();
@@ -153,6 +155,12 @@ export const OrderTrackingPage: React.FC = () => {
       const res = await feedbackApi.uploadPhoto(file);
       if (res?.photo_url) {
         setUploadedPhotos((prev) => [...prev, res.photo_url]);
+        if (res.signed_url) {
+          setPhotoPreviewUrls((prev) => ({ ...prev, [res.photo_url]: res.signed_url }));
+        }
+        if (res.upload_token) {
+          setPhotoUploadTokens((prev) => ({ ...prev, [res.photo_url]: res.upload_token }));
+        }
       }
     } catch (err: any) {
       setFeedbackError(err.response?.data?.detail || 'Failed to upload image. Please ensure valid PNG or JPEG.');
@@ -193,6 +201,7 @@ export const OrderTrackingPage: React.FC = () => {
         comment: comment.trim() || undefined,
         dish_ratings: dishList,
         photo_urls: uploadedPhotos,
+        photo_upload_tokens: photoUploadTokens,
         allow_edit_if_exists: true,
       });
 
@@ -574,7 +583,12 @@ export const OrderTrackingPage: React.FC = () => {
                   <div className="flex flex-wrap gap-2 items-center">
                     {uploadedPhotos.map((pUrl, idx) => (
                       <div key={idx} className="relative w-16 h-16 rounded-xl border border-zinc-700 overflow-hidden group">
-                        <img src={resolveMediaUrl(pUrl)} alt="Dish photo" className="w-full h-full object-cover" />
+                        <PrivateMediaImage
+                          photoUrl={pUrl}
+                          signedUrl={photoPreviewUrls[pUrl]}
+                          alt="Dish photo"
+                          className="w-full h-full object-cover"
+                        />
                         <button
                           type="button"
                           onClick={() => handleRemovePhoto(idx)}

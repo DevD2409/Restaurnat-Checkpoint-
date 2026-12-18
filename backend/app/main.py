@@ -33,7 +33,7 @@ logging.basicConfig(
 import re
 
 REDACT_QUERY_PARAMS_REGEX = re.compile(
-    r"([?&](?:token|session_token)=)[^&\s'\"]+",
+    r"([?&](?:token|session_token|X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token)=)[^&\s'\"]+",
     re.IGNORECASE
 )
 
@@ -88,6 +88,7 @@ from app.routers.onboarding import router as onboarding_router
 from app.routers.super_admin import router as super_admin_router
 from app.routers.feedback import router as feedback_router
 from app.routers.subscriptions import router as subscriptions_router
+from app.routers.media import router as media_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -176,6 +177,7 @@ app.include_router(onboarding_router, prefix=settings.API_V1_STR)
 app.include_router(super_admin_router, prefix=settings.API_V1_STR)
 app.include_router(feedback_router, prefix=settings.API_V1_STR)
 app.include_router(subscriptions_router, prefix=settings.API_V1_STR)
+app.include_router(media_router, prefix=settings.API_V1_STR)
 
 # Static files directory for uploads and media
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")

@@ -21,6 +21,7 @@ class DishRatingResponse(BaseModel):
 class PhotoResponse(BaseModel):
     id: int
     photo_url: str
+    signed_url: Optional[str] = None
     file_size_bytes: int
     mime_type: str
     moderation_status: str
@@ -52,6 +53,7 @@ class FeedbackCreate(BaseModel):
     # Dish ratings & photos
     dish_ratings: Optional[List[DishRatingCreate]] = []
     photo_urls: Optional[List[str]] = []
+    photo_upload_tokens: Optional[Dict[str, str]] = None
     
     allow_edit_if_exists: Optional[bool] = False
 

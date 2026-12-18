@@ -246,7 +246,7 @@ def test_alembic_upgrade_head_on_isolated_temp_database(tmp_path: Path):
     finally:
         conn.close()
 
-    assert version == "bd1e5a3970b2"
+    assert version == "c8d4f2a91b03"
     for expected in (
         "restaurants",
         "users",
@@ -255,5 +255,8 @@ def test_alembic_upgrade_head_on_isolated_temp_database(tmp_path: Path):
         "subscription_plans",
         "subscription_invoices",
         "subscription_payments",
+        "feedbacks",
+        "feedback_photos",
+        "feedback_photo_uploads",
     ):
         assert expected in tables

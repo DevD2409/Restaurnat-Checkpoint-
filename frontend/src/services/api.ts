@@ -475,6 +475,34 @@ export const feedbackApi = {
     const res = await apiClient.post(`/feedback/${id}/report`, { reason });
     return res.data;
   },
+  getPhotoDeliveryUrl: async (photoId: number, expiresIn?: number) => {
+    const res = await apiClient.get<{
+      photo_id: number;
+      restaurant_id: number;
+      photo_url: string;
+      signed_url: string;
+      expires_in: number;
+    }>(`/feedback/photos/${photoId}/url`, {
+      params: expiresIn !== undefined ? { expires_in: expiresIn } : undefined,
+    });
+    return res.data;
+  },
+};
+
+// Media Delivery & Presign API
+export const mediaApi = {
+  presign: async (url: string, restaurantId?: number, expiresIn?: number) => {
+    const res = await apiClient.get<{
+      key: string;
+      restaurant_id: number;
+      visibility: 'public' | 'private';
+      signed_url: string;
+      expires_in: number;
+    }>('/media/presign', {
+      params: { url, restaurant_id: restaurantId, expires_in: expiresIn },
+    });
+    return res.data;
+  },
 };
 
 // Analytics API

@@ -120,8 +120,8 @@ class Settings(BaseSettings):
             return v
         return []
 
-    # Persistent Object Storage (Cloudflare R2 / AWS S3 / MinIO)
-    STORAGE_BACKEND: str = "local"  # "local" or "s3"
+    # Persistent Object Storage (local | s3 [Cloudflare R2/AWS S3] | tigris)
+    STORAGE_BACKEND: str = "local"  # "local", "s3", or "tigris"
     S3_BUCKET_NAME: Optional[str] = None
     S3_ENDPOINT_URL: Optional[str] = None  # e.g., https://<account_id>.r2.cloudflarestorage.com
     S3_ACCESS_KEY_ID: Optional[str] = None
@@ -129,6 +129,14 @@ class Settings(BaseSettings):
     S3_REGION: str = "auto"
     S3_PUBLIC_BASE_URL: Optional[str] = None  # e.g., https://pub-<hash>.r2.dev or CDN domain
     S3_PRESIGNED_URL_EXPIRY_SECONDS: int = 900  # 15 minutes default for private object presigned URLs
+
+    # Tigris Object Storage (S3-compatible private bucket by default)
+    TIGRIS_BUCKET_NAME: Optional[str] = None
+    TIGRIS_ENDPOINT_URL: Optional[str] = None  # e.g., https://t3.storage.dev
+    TIGRIS_ACCESS_KEY_ID: Optional[str] = None
+    TIGRIS_SECRET_ACCESS_KEY: Optional[str] = None
+    TIGRIS_REGION: str = "auto"
+    TIGRIS_PUBLIC_BASE_URL: Optional[str] = None  # Optional custom domain if ever configured public
 
     # Error Monitoring
     SENTRY_DSN: Optional[str] = None
@@ -141,8 +149,9 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_production_configuration(self):
         env_lower = self.ENVIRONMENT.lower()
-        if self.STORAGE_BACKEND not in ("local", "s3"):
-            raise ValueError("STORAGE_BACKEND must be either 'local' or 's3'!")
+        if (self.STORAGE_BACKEND or "").lower() not in ("local", "s3", "tigris"):
+            raise ValueError("STORAGE_BACKEND must be 'local', 's3', or 'tigris'!")
+        self.STORAGE_BACKEND = self.STORAGE_BACKEND.lower()
         if not (60 <= self.S3_PRESIGNED_URL_EXPIRY_SECONDS <= 604800):
             raise ValueError("S3_PRESIGNED_URL_EXPIRY_SECONDS must be between 60 and 604800 seconds!")
         if env_lower == "production" and self.SEED_DEMO_DATA is True:
@@ -201,6 +210,30 @@ class Settings(BaseSettings):
                     raise ValueError(
                         f"In {env_lower}, S3_PUBLIC_BASE_URL must be a browser-accessible public/CDN URL, not the private R2 S3 API endpoint"
                     )
+            if self.STORAGE_BACKEND == "tigris":
+                required_tigris_fields = (
+                    ("TIGRIS_BUCKET_NAME", self.TIGRIS_BUCKET_NAME),
+                    ("TIGRIS_ENDPOINT_URL", self.TIGRIS_ENDPOINT_URL),
+                    ("TIGRIS_ACCESS_KEY_ID", self.TIGRIS_ACCESS_KEY_ID),
+                    ("TIGRIS_SECRET_ACCESS_KEY", self.TIGRIS_SECRET_ACCESS_KEY),
+                    ("TIGRIS_REGION", self.TIGRIS_REGION),
+                )
+                missing_tigris = [
+                    name for name, val in required_tigris_fields if not (val and str(val).strip())
+                ]
+                if missing_tigris:
+                    raise ValueError(
+                        f"In {env_lower} with STORAGE_BACKEND='tigris', missing required Tigris settings: {', '.join(missing_tigris)}"
+                    )
+                tigris_endpoint_val = str(self.TIGRIS_ENDPOINT_URL).strip().lower()
+                if not tigris_endpoint_val.startswith("https://"):
+                    raise ValueError(f"In {env_lower}, TIGRIS_ENDPOINT_URL must use https://")
+                if self.TIGRIS_PUBLIC_BASE_URL and str(self.TIGRIS_PUBLIC_BASE_URL).strip():
+                    tigris_pub_val = str(self.TIGRIS_PUBLIC_BASE_URL).strip().lower()
+                    if not tigris_pub_val.startswith(("https://", "http://")):
+                        raise ValueError(
+                            f"In {env_lower}, TIGRIS_PUBLIC_BASE_URL must be a valid HTTP(S) URL"
+                        )
             if self.ENABLE_TRANSACTIONAL_EMAIL and (not self.RESEND_API_KEY or not self.RESEND_FROM_EMAIL):
                 raise ValueError(f"In {env_lower}, when ENABLE_TRANSACTIONAL_EMAIL is True, RESEND_API_KEY and RESEND_FROM_EMAIL must be provided!")
         return self

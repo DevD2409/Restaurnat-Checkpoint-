@@ -12,10 +12,54 @@ from app.models.restaurant import Restaurant
 from app.models.table import Table
 from app.models.order import Order, OrderStatus, PaymentStatus
 from app.models.billing import Bill, Payment, BillStatus, PaymentRecordStatus
-from app.models.subscription import SubscriptionPlan, SubscriptionCoupon, SubscriptionInvoice, SubscriptionPayment
+from app.models.subscription import (
+    SubscriptionCoupon,
+    SubscriptionCouponRedemption,
+    SubscriptionInvoice,
+    SubscriptionPayment,
+    SubscriptionPlan,
+)
 from app.core.security import create_access_token
 
 client = TestClient(app)
+
+
+@pytest.fixture
+def launch50_coupon():
+    """Ensure deterministic LAUNCH50 promo coupon in isolated test DB without touching seed_data."""
+    db = SessionLocal()
+    try:
+        coupon = db.query(SubscriptionCoupon).filter(SubscriptionCoupon.code == "LAUNCH50").first()
+        if not coupon:
+            coupon = SubscriptionCoupon(
+                code="LAUNCH50",
+                discount_paise=0,
+                discount_type="PERCENTAGE",
+                discount_percentage=50.0,
+                eligible_plan_codes="*",
+                max_uses_global=1000,
+                max_uses_per_restaurant=100,
+                times_used=0,
+                is_active=True,
+            )
+            db.add(coupon)
+            db.commit()
+            db.refresh(coupon)
+        else:
+            db.query(SubscriptionCouponRedemption).filter(
+                SubscriptionCouponRedemption.coupon_id == coupon.id
+            ).delete(synchronize_session=False)
+            coupon.discount_type = "PERCENTAGE"
+            coupon.discount_percentage = 50.0
+            coupon.eligible_plan_codes = "*"
+            coupon.max_uses_global = 1000
+            coupon.max_uses_per_restaurant = 100
+            coupon.times_used = 0
+            coupon.is_active = True
+            db.commit()
+        return coupon.code
+    finally:
+        db.close()
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +79,34 @@ def auth_tokens():
     # Find or mock staff/owner tokens
     owner = db.query(User).filter(User.username == "owner_spice").first()
     if not owner:
-        owner = db.query(User).filter(User.role.in_([UserRole.ADMIN, UserRole.RESTAURANT_OWNER])).first()
+        owner = db.query(User).filter(
+            User.role == UserRole.RESTAURANT_OWNER,
+            User.restaurant_id != 1,
+            User.restaurant_id.isnot(None),
+        ).first()
+    if not owner:
+        from app.core.security import get_password_hash
+        suffix = int(time.time() * 1000)
+        other_rest = Restaurant(
+            name=f"Arch Isolation Bistro {suffix}",
+            slug=f"arch-isolation-{suffix}",
+            is_active=True,
+        )
+        db.add(other_rest)
+        db.flush()
+        owner = User(
+            restaurant_id=other_rest.id,
+            email=f"arch_owner_{suffix}@example.com",
+            username=f"arch_owner_{suffix}",
+            hashed_password=get_password_hash("ArchOwnerPass123!"),
+            full_name="Arch Isolation Owner",
+            role=UserRole.RESTAURANT_OWNER,
+            is_active=True,
+            must_change_password=False,
+        )
+        db.add(owner)
+        db.commit()
+        db.refresh(owner)
 
     waiter = db.query(User).filter(User.role == UserRole.WAITER).first()
     superadmin = db.query(User).filter(User.username == "superadmin").first()
@@ -466,7 +537,7 @@ def test_flow_a_offline_payment_authorization_and_isolation(auth_tokens):
 # FLOW B: SRMP SAAS SUBSCRIPTION PAYMENTS TESTS
 # =============================================================================
 
-def test_flow_b_subscription_catalog_and_coupon_discount():
+def test_flow_b_subscription_catalog_and_coupon_discount(launch50_coupon):
     # 1. Fetch available plans
     res_plans = client.get("/api/v1/subscriptions/plans")
     assert res_plans.status_code == 200
@@ -495,7 +566,7 @@ def test_flow_b_subscription_catalog_and_coupon_discount():
     assert res_invalid.status_code == 200
     assert res_invalid.json()["is_valid"] is False
 
-def test_flow_b_subscription_checkout_platform_merchant(auth_tokens):
+def test_flow_b_subscription_checkout_platform_merchant(launch50_coupon, auth_tokens):
     # Restaurant owner checks out MONTHLY plan with LAUNCH50 coupon
     res = client.post(
         "/api/v1/subscriptions/checkout",

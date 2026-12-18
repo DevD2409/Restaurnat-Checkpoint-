@@ -199,6 +199,13 @@ def create_menu_item(
             detail="Access denied: Cannot add items to another restaurant's category"
         )
 
+    storage_service.validate_tenant_media_reference(
+        item_data.image_url,
+        expected_restaurant_id=category.restaurant_id,
+        allowed_categories=frozenset({"menu"}),
+        field_name="image_url",
+    )
+
     new_item = MenuItem(
         restaurant_id=category.restaurant_id,
         category_id=item_data.category_id,
@@ -262,6 +269,12 @@ def update_menu_item(
         )
 
     update_dict = item_update.model_dump(exclude_unset=True)
+    storage_service.validate_tenant_media_reference(
+        update_dict.get("image_url"),
+        expected_restaurant_id=item.restaurant_id,
+        allowed_categories=frozenset({"menu"}),
+        field_name="image_url",
+    )
     for k, v in update_dict.items():
         setattr(item, k, v)
 
@@ -339,6 +352,8 @@ async def upload_menu_item_image(
         "restaurant_id": item.restaurant_id,
         "image_url": item.image_url,
         "photo_url": item.image_url,
+        "signed_url": result.get("signed_url"),
+        "visibility": result.get("visibility", "public"),
         "key": result["key"],
         "storage_backend": result["storage_backend"],
         "mime_type": result["mime_type"],
